@@ -259,6 +259,7 @@ wire  [1:0] buttons;
 wire [63:0] status;
 wire [15:0] status_menumask = {1'b0, 1'b0, cart_loaded, |cart_type, 1'b0, 1'b1, ~bk_ena};
 wire        forced_scandoubler;
+wire        direct_video;
 reg  [31:0] sd_lba;
 reg         sd_rd = 0;
 reg         sd_wr = 0;
@@ -294,6 +295,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 
 	.buttons(buttons),
 	.forced_scandoubler(forced_scandoubler),
+	.direct_video(direct_video),
 
 	.joystick_0(joy1),
 	.joystick_1(joy2),
@@ -489,9 +491,9 @@ gba1
 	.KeyR(joy1[7]),
 	.KeyL(joy1[6]),
 
-	.pixel_out_addr(),      // integer range 0 to 38399;       -- address for framebuffer
-	.pixel_out_data(),      // RGB data for framebuffer
-	.pixel_out_we(),          // new pixel for framebuffer
+	.pixel_out_addr(pixel1_addr),      // integer range 0 to 38399;       -- address for framebuffer
+	.pixel_out_data(pixel1_data),      // RGB data for framebuffer
+	.pixel_out_we(pixel1_we),          // new pixel for framebuffer
 
    .seperate_h_l     (1'b0),
    .seperate_h_r     (status[11] && (status[10:9] == 2'd1)),
@@ -605,9 +607,9 @@ gba2
 	.KeyR(joy2[7]),
 	.KeyL(joy2[6]),
 
-	.pixel_out_addr(pixel_addr),      // integer range 0 to 38399;       -- address for framebuffer
-	.pixel_out_data(pixel_data),      // RGB data for framebuffer
-	.pixel_out_we(pixel_we),          // new pixel for framebuffer
+	.pixel_out_addr(pixel2_addr),      // integer range 0 to 38399;       -- address for framebuffer
+	.pixel_out_data(pixel2_data),      // RGB data for framebuffer
+	.pixel_out_we(pixel2_we),          // new pixel for framebuffer
 
    .seperate_h_l     (status[11] && (status[10:9] == 2'd1)),
    .seperate_h_r     (1'b0),
@@ -1055,61 +1057,115 @@ end
 
 ////////////////////////////  VIDEO  ////////////////////////////////////
 
-wire [15:0] pixel_addr;
-wire [17:0] pixel_data;
-wire        pixel_we;
+wire [15:0] pixel1_addr;
+wire [17:0] pixel1_data;
+wire        pixel1_we;
 
-reg [17:0] vram[38400];
-always @(posedge clk_sys) if(pixel_we) vram[pixel_addr] <= pixel_data;
-always @(posedge CLK_VIDEO) rgb <= vram[px_addr];
+wire [15:0] pixel2_addr;
+wire [17:0] pixel2_data;
+wire        pixel2_we;
 
-wire [15:0] px_addr;
-reg  [17:0] rgb;
+reg  [15:0] px_addr;
+reg         px_sel = 1;	// 0 = screen 1, 1 = screen 2
+reg  [17:0] rgb1, rgb2;
+
+reg [17:0] vram1[38400];
+reg [17:0] vram2[38400];
+always @(posedge clk_sys) if(pixel1_we) vram1[pixel1_addr] <= pixel1_data;
+always @(posedge clk_sys) if(pixel2_we) vram2[pixel2_addr] <= pixel2_data;
+always @(posedge CLK_VIDEO) begin
+	rgb1 <= vram1[px_addr];
+	rgb2 <= vram2[px_addr];
+end
 
 reg hs, vs, hbl, vbl, ce_pix;
 reg hold_reset;
 
 reg [5:0] r,g,b;
+reg [9:0] x,y;
+
+// The native video is what the VGA output shows and, with direct_video=1, what the HDMI output shows.
+// direct_video=0: always screen 2 at 240x160, so VGA can show screen 2 while HDMI (scaler) shows screen 1.
+// direct_video=1: HDMI bypasses the framebuffer scaler, so the native video follows the Split option:
+//   Vert:     both screens stacked         240x320  31kHz  (2x line rate, to fit in the same 59.7Hz frame)
+//   Horz:     both screens side by side    480x160  15kHz  (2x pixel rate)
+//   Screen 1: screen 1 only                240x160  15kHz
+//   Screen 2: screen 2 only                240x160  15kHz
+reg [1:0] dv_sync;
+always @(posedge CLK_VIDEO) dv_sync <= {dv_sync[0], direct_video};
+
+wire dv_horz   = dv_sync[1] & ~status[10] &  status[9];
+wire dv_vert   = dv_sync[1] & ~status[10] & ~status[9];
+wire sel_first = dv_sync[1] ? &status[10:9] : 1'b1;	// screen shown first (or alone)
+
+// Timing in pixels (x) and lines (y). The frame time is the same in all modes.
+wire [2:0] div_mask = (dv_horz | dv_vert) ? 3'd3 : 3'd7;
+wire [9:0] h_last   = dv_horz ? 10'd797 : 10'd398;	// last pixel of a line
+wire [9:0] h_act    = dv_horz ? 10'd480 : 10'd240;	// active pixels per line
+wire [9:0] hs_beg   = dv_horz ? 10'd586 : 10'd293;
+wire [9:0] hs_end   = dv_horz ? 10'd650 : dv_vert ? 10'd341 : 10'd325;
+wire [9:0] v_last   = dv_vert ? 10'd527 : 10'd263;	// last line of a frame
+wire [9:0] v_beg    = dv_vert ? 10'd124 : 10'd62;	// first active line
+wire [9:0] v_end    = dv_vert ? 10'd444 : 10'd222;	// first line after the active lines
+
+// Seperator Line: black pixels where the two screens meet, like in the framebuffer
+wire sep = status[11] & ((dv_horz & (x == 239 || x == 240)) | (dv_vert & (y == v_beg + 10'd159 || y == v_beg + 10'd160)));
 
 always @(posedge CLK_VIDEO) begin
-	localparam V_START = 62;
-
-	reg [8:0] x,y;
 	reg [2:0] div;
 
 	div <= div + 1'd1;
 
 	ce_pix <= 0;
-	if(!div) begin
+	if(!(div & div_mask)) begin
 		ce_pix <= 1;
-      
-      {r,g,b} <= rgb;
 
-		if(x == 240) hbl <= 1;
-		if(x == 000) hbl <= 0;
+		{r,g,b} <= sep ? 18'd0 : px_sel ? rgb2 : rgb1;
 
-		if(x == 293) begin
+		if(x == h_act) hbl <= 1;
+		if(x == 000)   hbl <= 0;
+
+		if(x == hs_beg) begin
 			hs <= 1;
 
 			if(y == 1)   vs <= 1;
 			if(y == 4)   vs <= 0;
 		end
 
-		if(x == 293+32)    hs  <= 0;
+		if(x == hs_end)    hs  <= 0;
 
-		if(y == V_START)     vbl <= 0;
-		if(y >= V_START+160) vbl <= 1;
+		if(y == v_beg)     vbl <= 0;
+		if(y >= v_end)     vbl <= 1;
 	end
 
 	if(ce_pix) begin
-		if(vbl) px_addr <= 0;
-		else if(!hbl) px_addr <= px_addr + 1'd1;
+		if(vbl) begin
+			px_addr <= 0;
+			px_sel  <= sel_first;
+		end
+		else if(!hbl) begin
+			px_addr <= px_addr + 1'd1;
+
+			// Horz: after a line of screen 1 continue with the same line of screen 2
+			if(dv_horz && x == 239) begin
+				px_addr <= px_addr - 16'd239;
+				px_sel  <= 1;
+			end
+			// Horz: back to screen 1 for the next line
+			if(dv_horz && x == 479) px_sel <= 0;
+
+			// Vert: screen 2 starts right after the last line of screen 1
+			if(dv_vert && x == 239 && y == v_beg + 10'd159) begin
+				px_addr <= 0;
+				px_sel  <= 1;
+			end
+		end
 
 		x <= x + 1'd1;
-		if(x == 398) begin
+		if(x >= h_last) begin
 			x <= 0;
 			if (~&y) y <= y + 1'd1;
-			if (y >= 263) y <= 0;
+			if (y >= v_last) y <= 0;
 		end
 	end
 
@@ -1122,11 +1178,11 @@ always @(posedge CLK_VIDEO) begin
 end
 
 assign VGA_F1 = 0;
-assign VGA_SL = sl[1:0];
+assign VGA_SL = dv_vert ? 2'd0 : sl[1:0];
 
 wire [2:0] scale = status[4:2];
 wire [2:0] sl = scale ? scale - 1'd1 : 3'd0;
-wire       scandoubler = (scale || forced_scandoubler);
+wire       scandoubler = ~dv_vert & (scale || forced_scandoubler);	// Vert is already 31kHz
 
 wire [7:0] r_in = {r,r[5:4]};
 wire [7:0] g_in = {g,g[5:4]};
