@@ -140,8 +140,8 @@ always @(posedge DDRAM_CLK) begin
 	// words of the burst are taken independent of DDRAM_BUSY
 	rd7_valid <= 0;
 	rd7_last  <= 0;
+	rd7_q <= DDRAM_DOUT;	// free running, only used together with rd7_valid
 	if(rd7_act && DDRAM_DOUT_READY) begin
-		rd7_q     <= DDRAM_DOUT;
 		rd7_valid <= 1;
 		rd7_cnt   <= rd7_cnt - 1'd1;
 		if(rd7_cnt == 1) begin

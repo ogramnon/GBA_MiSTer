@@ -56,6 +56,8 @@ reg        busy = 0, pend = 0;
 reg        buf_sel;
 reg  [1:0] bursts;
 reg  [7:0] widx;
+reg        start = 0;
+reg [24:0] first_addr;
 
 always @(posedge clk_sys) begin
 	tgl_s <= {tgl_s[1:0], fetch_tgl};
@@ -65,12 +67,19 @@ always @(posedge clk_sys) begin
 	wr_en   <= 0;
 
 	if(!busy && pend) begin
-		pend     <= 0;
-		busy     <= 1;
-		buf_sel  <= fetch_buf;
-		bursts   <= fetch_wide ? 2'd3 : 2'd1;
-		widx     <= 0;
-		ddr_addr <= fb_base + fetch_off;
+		pend       <= 0;
+		busy       <= 1;
+		start      <= 1;
+		buf_sel    <= fetch_buf;
+		bursts     <= fetch_wide ? 2'd3 : 2'd1;
+		widx       <= 0;
+		first_addr <= fb_base + fetch_off;
+	end
+
+	// the address sum gets its own cycle
+	if(start) begin
+		start    <= 0;
+		ddr_addr <= first_addr;
 		ddr_req  <= 1;
 	end
 
