@@ -11,6 +11,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3]
     timeout-minutes: 180
 
     steps:
@@ -25,9 +29,29 @@ jobs:
 
       - name: Compile with Quartus 17.0.2
         run: |
+          echo 'set_global_assignment -name SEED ${{ matrix.seed }}' >> GBA.qsf
           docker run --rm -v "$PWD":/build -w /build \
             ghcr.io/raetro/quartus:17.0 \
             quartus_sh --flow compile GBA.qpf
+
+      - name: Report the worst timing paths
+        if: always()
+        run: |
+          cat > worst.tcl <<'TCL'
+          project_open GBA
+          create_timing_netlist
+          read_sdc
+          update_timing_netlist
+          report_timing -setup -npaths 3 -detail full_path -file output_files/worst_setup.txt
+          foreach_in_collection c [get_clocks] {
+            set n [get_clock_info -name $c]
+            report_timing -setup -npaths 1 -detail full_path -to_clock $c -append -file output_files/worst_setup.txt
+          }
+          delete_timing_netlist
+          TCL
+          docker run --rm -v "$PWD":/build -w /build \
+            ghcr.io/raetro/quartus:17.0 \
+            quartus_sta -t worst.tcl || true
 
       - name: Show fit and timing summary
         if: always()
@@ -40,15 +64,16 @@ jobs:
       - name: Name the build
         run: |
           sudo chown -R "$USER" output_files db incremental_db 2>/dev/null || true
-          cp output_files/GBA.rbf "output_files/GBA2P_${GITHUB_SHA::7}.rbf"
+          cp output_files/GBA.rbf "output_files/GBA2P_${GITHUB_SHA::7}_seed${{ matrix.seed }}.rbf"
 
       - name: Upload build
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: GBA2P_${{ github.sha }}
+          name: GBA2P_${{ github.sha }}_seed${{ matrix.seed }}
           path: |
             output_files/GBA2P_*.rbf
             output_files/*.summary
             output_files/*.rpt
+            output_files/worst_setup.txt
           if-no-files-found: warn
