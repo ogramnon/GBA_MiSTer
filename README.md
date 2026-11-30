@@ -63,6 +63,18 @@ HDMi output can be selected to show:
 
 In case of splitscreen, a seperation line can be enabled in OSD, which will turn the last/first pixel black.
 
+## Direct Video (direct_video=1 in MiSTer.ini)
+With direct_video=1 the HDMI output is the unscaled native video, which bypasses the HDMI scaler.
+Both screens are read back line by line from the framebuffer, so the output follows the Split option in OSD
+(including the separation line) instead of always showing screen/core 2:
+- horizontal splitscreen: 480x160 at 15kHz
+- vertical splitscreen: 240x320 at 31kHz
+- screen 1: 240x160 at 15kHz
+- screen 2: 240x160 at 15kHz
+
+The vertical splitscreen needs twice the line rate to fit both screens into the 59.7Hz frame.
+With direct_video=0 VGA still shows screen/core 2 only.
+
 # Audio Output
 Selectable in OSD:
 - Core 1 to both Channels(left/right)
