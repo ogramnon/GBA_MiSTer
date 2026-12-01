@@ -503,9 +503,9 @@ gba1
 	.pixel_out_we(),          // new pixel for framebuffer
 
    .seperate_h_l     (1'b0),
-   .seperate_h_r     (status[11] && (status[10:9] == 2'd1)),
+   .seperate_h_r     (status[11] && !direct_video && (status[10:9] == 2'd1)),
    .seperate_v_u     (1'b0),
-   .seperate_v_d     (status[11] && (status[10:9] == 2'd0)),
+   .seperate_v_d     (status[11] && !direct_video && (status[10:9] == 2'd0)),
 	.fb_hoffset       (1'b0),
    .fb_voffset       ((status[10:9] == 2'd3) ? 1'b1 : 1'b0),
    .fb_linesize      ((status[10:9] == 2'd1) ? 512  : 256),
@@ -618,9 +618,9 @@ gba2
 	.pixel_out_data(pixel2_data),      // RGB data for framebuffer
 	.pixel_out_we(pixel2_we),          // new pixel for framebuffer
 
-   .seperate_h_l     (status[11] && (status[10:9] == 2'd1)),
+   .seperate_h_l     (status[11] && !direct_video && (status[10:9] == 2'd1)),
    .seperate_h_r     (1'b0),
-   .seperate_v_u     (status[11] && (status[10:9] == 2'd0)),
+   .seperate_v_u     (status[11] && !direct_video && (status[10:9] == 2'd0)),
    .seperate_v_d     (1'b0),
 	.fb_hoffset       ((status[10:9] == 2'd1) ? 1'b1 : 1'b0),
    .fb_voffset       (status[9]  ? 1'b0 : 1'b1),
@@ -1102,15 +1102,20 @@ wire dv_en     = dv_sync[1];
 wire dv_horz   = dv_en & ~status[10] &  status[9];
 wire dv_vert   = dv_en & ~status[10] & ~status[9];
 
+// Seperator in direct video: black pixels/lines between the screens, which push the screens apart.
+localparam GAP = 8;
+wire gap_h = dv_horz & status[11];
+wire gap_v = dv_vert & status[11];
+
 // Timing in pixels (x) and lines (y). The frame time is the same in all modes.
 wire [2:0] div_mask = (dv_horz | dv_vert) ? 3'd3 : 3'd7;
 wire [9:0] h_last   = dv_horz ? 10'd797 : 10'd398;	// last pixel of a line
-wire [9:0] h_act    = dv_horz ? 10'd480 : 10'd240;	// active pixels per line
+wire [9:0] h_act    = dv_horz ? (gap_h ? 10'd480 + GAP : 10'd480) : 10'd240;	// active pixels per line
 wire [9:0] hs_beg   = dv_horz ? 10'd586 : 10'd293;
 wire [9:0] hs_end   = dv_horz ? 10'd650 : dv_vert ? 10'd341 : 10'd325;
 wire [9:0] v_last   = dv_vert ? 10'd527 : 10'd263;	// last line of a frame
 wire [9:0] v_beg    = dv_vert ? 10'd124 : 10'd62;	// first active line
-wire [9:0] v_end    = dv_vert ? 10'd444 : 10'd222;	// first line after the active lines
+wire [9:0] v_end    = dv_vert ? (gap_v ? 10'd444 + GAP : 10'd444) : 10'd222;	// first line after the active lines
 
 // Framebuffer line readback (direct video only)
 // The line buffer for the next line is filled while the current one is shown.
@@ -1146,7 +1151,15 @@ dv_fbread dv_fbread
 // The scaler has no timing in direct video, so use the native one.
 assign fb_newframe = dv_en ? vbl : FB_VBL;
 
-wire [17:0] dv_rgb = dv_addr[0] ? dv_data[35:18] : dv_data[17:0];
+// black between the screens
+wire gap_px = (gap_h && x >= 240 && x < 240 + GAP) ||
+              (gap_v && y >= v_beg + 10'd160 && y < v_beg + 10'd160 + GAP);
+
+wire [17:0] dv_rgb = gap_px ? 18'd0 : dv_addr[0] ? dv_data[35:18] : dv_data[17:0];
+
+// line of the framebuffer to fetch for the next line
+wire [9:0] dv_nline = y - (v_beg - 1'd1);
+wire [9:0] dv_row   = (gap_v && dv_nline >= 10'd160 + GAP) ? dv_nline - GAP : dv_nline;
 
 always @(posedge CLK_VIDEO) begin
 	reg [2:0] div;
@@ -1179,13 +1192,14 @@ always @(posedge CLK_VIDEO) begin
 		if(vbl) px_addr <= 0;
 		else if(!hbl) px_addr <= px_addr + 1'd1;
 
+		// the screen 2 pixels continue after the gap
 		if(hbl) dv_addr <= 0;
-		else    dv_addr <= dv_addr + 1'd1;
+		else if(!(gap_h && x >= 239 && x < 239 + GAP)) dv_addr <= dv_addr + 1'd1;
 
 		// Request the next line of the framebuffer, the offset is in 64bit words
 		// (2 pixels), the lines are 512 pixels apart for Horz and 256 otherwise.
 		if(x == 1) begin
-			dv_off <= dv_horz ? {y - (v_beg - 1'd1), 8'd0} : {y - (v_beg - 1'd1), 7'd0};
+			dv_off <= dv_horz ? {dv_row, 8'd0} : {dv_row, 7'd0};
 			dv_buf <= ~y[0];
 		end
 		if(x == 2 && dv_en && y >= v_beg - 1'd1 && y < v_end - 1'd1) dv_tgl <= ~dv_tgl;
