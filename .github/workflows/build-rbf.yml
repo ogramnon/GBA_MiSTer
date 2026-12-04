@@ -1,0 +1,79 @@
+name: Build RBF
+
+# Compiles the core with Quartus Lite 17.0.2 (the version this project is set up for)
+# and uploads the resulting .rbf plus the fit/timing summaries as a build artifact.
+# A full compile takes roughly 30-60 minutes.
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [7, 8, 9, 10, 11, 12]
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The Quartus image is large, make room for it.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Compile with Quartus 17.0.2
+        run: |
+          printf '\nset_global_assignment -name SEED %s\n' '${{ matrix.seed }}' >> GBA.qsf
+          docker run --rm -v "$PWD":/build -w /build \
+            ghcr.io/raetro/quartus:17.0 \
+            quartus_sh --flow compile GBA.qpf
+
+      - name: Report the worst timing paths
+        if: always()
+        run: |
+          cat > worst.tcl <<'TCL'
+          project_open GBA
+          create_timing_netlist
+          read_sdc
+          update_timing_netlist
+          report_timing -setup -npaths 3 -detail full_path -file output_files/worst_setup.txt
+          foreach_in_collection c [get_clocks] {
+            set n [get_clock_info -name $c]
+            report_timing -setup -npaths 1 -detail full_path -to_clock $c -append -file output_files/worst_setup.txt
+          }
+          delete_timing_netlist
+          TCL
+          docker run --rm -v "$PWD":/build -w /build \
+            ghcr.io/raetro/quartus:17.0 \
+            quartus_sta -t worst.tcl || true
+
+      - name: Show fit and timing summary
+        if: always()
+        run: |
+          for f in output_files/GBA.fit.summary output_files/GBA.sta.summary; do
+            echo "===== $f"
+            cat "$f" || true
+          done
+
+      - name: Name the build
+        run: |
+          sudo chown -R "$USER" output_files db incremental_db 2>/dev/null || true
+          cp output_files/GBA.rbf "output_files/GBA2P_${GITHUB_SHA::7}_seed${{ matrix.seed }}.rbf"
+
+      - name: Upload build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GBA2P_${{ github.sha }}_seed${{ matrix.seed }}
+          path: |
+            output_files/GBA2P_*.rbf
+            output_files/*.summary
+            output_files/*.rpt
+            output_files/worst_setup.txt
+          if-no-files-found: warn
